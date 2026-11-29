@@ -23,6 +23,8 @@ exports/
 trae_chat_jsonl/
 hermes_chat_jsonl/
 *chat_jsonl/
+*chat_jsonl*.tar.gz
+*chat_jsonl*.zip
 
 # 编辑器 / 系统
 .idea/

@@ -156,6 +156,7 @@ grep -rn "password\|api-key\|BEGIN.*PRIVATE" *_chat_jsonl/ | head   # 提醒不�
 | **picoclaw** | 纯 JSONL 文件 | 无数据库 | ❌ 无记录，需估算 |
 | **dsh** | zstd JSONL 事件流 + projcache JSON | zstd 压缩（`zstd -d`） | ✅ **projcache token 统计**（input/output/cache） |
 | **omp** | JSONL 事件流 + 只读 SQLite | 无 | —（`agent.db` 按模型聚合，非会话级） |
+| **pi-coding-agent** | JSONL 事件流 | 无（message **无 attribution** 字段） | —（事件流无 token 汇总）；标题靠 `pi-web-session-index.json` firstMessage |
 
 ## 五、扩展新工具的 checklist
 
