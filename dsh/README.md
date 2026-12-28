@@ -16,9 +16,9 @@
 ## 快速开始
 
 ```bash
-cd dsh && python3 export_dsh.py                 # 全部会话（含子 agent）
-cd dsh && python3 export_dsh.py --subagents exclude   # 只要主会话
-cd dsh && python3 export_dsh.py --subagents only      # 只要子 agent
+cd dsh && python3 export_dsh.py                   # 默认只导主会话（不含子 agent）
+cd dsh && python3 export_dsh.py --subagents include  # 连子 agent 一起导出
+cd dsh && python3 export_dsh.py --subagents only     # 只要子 agent
 cd dsh && python3 export_dsh.py --out-dir /tmp/out    # 指定输出目录
 cd dsh && python3 export_dsh.py --include-agent-messages  # 连 agent->agent 中继消息也导出
 ```
@@ -51,8 +51,8 @@ DSH 会把任务委派给子 agent 执行，每个子 agent 是 `sessions/` 下�
 
 辅助信号（`subagent/descriptor` 事件）：`provider`（`spawn`/`fork`）、`label`（任务标签）、`agentProvider`、`agentModel`、`mode`（`continuable`/`one-shot`）。
 
-- `--subagents include`（默认）：主会话和子 agent 都导出
-- `--subagents exclude`：只导出主会话
+- `--subagents exclude`（默认）：只导出主会话，跳过子 agent
+- `--subagents include`：主会话和子 agent 都导出
 - `--subagents only`：只导出子 agent
 
 `_manifest.json` 的 `sessions[]` 里每条记录带 `is_subagent` / `origin` / `delegation_depth` / `parent_session` / `parent_resolved` / `parent_title` / `subagent{label,mode,provider,agent_provider,agent_model}`。

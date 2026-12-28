@@ -4,7 +4,7 @@
 
 ## 能力
 - 从本地 `~/.dsh/` 提取 DSH (DeepSeek Harness) 全部会话，解压 zstd JSONL 事件流，过滤噪声，统一导出为 `{role, content}` JSONL
-- 识别主会话 vs 子 agent（`origin`/`delegationDepth`/`parentSession`），可按 `--subagents include|exclude|only` 过滤
+- 识别主会话 vs 子 agent（`origin`/`delegationDepth`/`parentSession`），可按 `--subagents include|exclude|only` 过滤（**默认 exclude，只导主会话**）
 - 附带 token 统计（input/output/cache），输出 `_manifest.json` 记录每个会话的元数据
 - 输出格式与 hermes/opencode/crush/picoclaw 一致，可跨工具对比
 
@@ -30,8 +30,8 @@ dsh_chat_jsonl/
 
 ## 命令
 ```bash
-cd dsh && python3 export_dsh.py                        # 全部会话（含子 agent）
-cd dsh && python3 export_dsh.py --subagents exclude    # 只要主会话
+cd dsh && python3 export_dsh.py                        # 默认只导主会话（不含子 agent）
+cd dsh && python3 export_dsh.py --subagents include    # 连子 agent 一起导出
 cd dsh && python3 export_dsh.py --subagents only       # 只要子 agent
 cd dsh && python3 export_dsh.py --out-dir /tmp/out     # 指定输出目录
 cd dsh && python3 export_dsh.py --include-agent-messages  # 保留 agent->agent 中继消息
@@ -70,6 +70,7 @@ cd dsh && python3 export_dsh.py --include-agent-messages  # 保留 agent->agent 
 | `user-approval` | 审批注入 | ❌ |
 
 ### 主会话 vs 子 agent（`session` 事件）
+> 默认 `--subagents exclude`：子 agent 会话不导出（它们的 user 消息是父 agent 下发的任务提示，非真人输入）。需要时用 `--subagents include` / `only`。
 | 字段 | 主会话 | 子 agent |
 |------|--------|----------|
 | `origin` | 无 | `"subagent"` |

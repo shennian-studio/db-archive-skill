@@ -10,6 +10,8 @@ Sub-agent detection (from the `session` event of each stream):
   -> this session is a spawned sub-agent, not a top-level human conversation.
 Extra context: `subagent/descriptor` event (provider spawn|fork, label, model).
 
+Sub-agent sessions are excluded by default (--subagents include to keep them).
+
 Filter rules (noise out, dialogue in):
   user/message:   only source.kind == "user"  (skip runtime-context, skill-catalog,
                   time-context, compact-checkpoint, tool-jobs, model-selection,
@@ -296,8 +298,8 @@ def token_totals(tu):
 def main():
     ap = argparse.ArgumentParser(description="Export DSH chat sessions to unified JSONL")
     ap.add_argument("--subagents", choices=["include", "exclude", "only"],
-                    default="include",
-                    help="how to treat sub-agent sessions (default: include)")
+                    default="exclude",
+                    help="how to treat sub-agent sessions (default: exclude)")
     ap.add_argument("--include-agent-messages", action="store_true",
                     help="also export source.kind == 'agent-message' user turns "
                          "(agent->agent relays, not human input)")
