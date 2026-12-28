@@ -4,7 +4,8 @@
 
 ## 能力
 - 从本地 `~/.dsh/` 提取 DSH (DeepSeek Harness) 全部会话，解压 zstd JSONL 事件流，过滤噪声，统一导出为 `{role, content}` JSONL
-- 附带 token 统计（input/output/cache）
+- 识别主会话 vs 子 agent（`origin`/`delegationDepth`/`parentSession`），可按 `--subagents include|exclude|only` 过滤
+- 附带 token 统计（input/output/cache），输出 `_manifest.json` 记录每个会话的元数据
 - 输出格式与 hermes/opencode/crush/picoclaw 一致，可跨工具对比
 
 ## 前置条件（按顺序自检）
@@ -17,16 +18,23 @@
 ## 输出契约
 ```
 dsh_chat_jsonl/
+├── _manifest.json
 └── {workspace-slug}/
     └── {title}_{YYYYmmdd_HHMMSS}.jsonl
 ```
+- `_manifest.json`：每个会话的元数据（session_id, origin, delegation_depth, parent_session, is_subagent, subagent{label,mode,provider,agent_model}, tokens 等）
+- 同名文件冲突时自动追加 `_{session_id 前12位}`
 - 每行 `{"role": "user"|"assistant", "content": "..."}`
 - `role` 只允许 `user` / `assistant`
 - `content` 是清洗后的人机对话文本（不含工具调用、思考过程、系统提示、压缩摘要）
 
 ## 命令
 ```bash
-cd dsh && python3 export_dsh.py
+cd dsh && python3 export_dsh.py                        # 全部会话（含子 agent）
+cd dsh && python3 export_dsh.py --subagents exclude    # 只要主会话
+cd dsh && python3 export_dsh.py --subagents only       # 只要子 agent
+cd dsh && python3 export_dsh.py --out-dir /tmp/out     # 指定输出目录
+cd dsh && python3 export_dsh.py --include-agent-messages  # 保留 agent->agent 中继消息
 ```
 
 ## 数据模型（必须理解再动手）
@@ -61,6 +69,17 @@ cd dsh && python3 export_dsh.py
 | `model-selection` | 模型选择注入 | ❌ |
 | `user-approval` | 审批注入 | ❌ |
 
+### 主会话 vs 子 agent（`session` 事件）
+| 字段 | 主会话 | 子 agent |
+|------|--------|----------|
+| `origin` | 无 | `"subagent"` |
+| `delegationDepth` | `0` | `>= 1` |
+| `parentSession` | 无 | 父会话 id（`session-<uuid>` / `automation-<uuid>`） |
+
+辅助信号（`subagent/descriptor` 事件）：`provider`（spawn/fork）、`label`（任务标签）、`agentProvider`、`agentModel`、`mode`（continuable/one-shot）。
+
+> ⚠️ 子 agent 会话里的 `user/message`（`source.kind == "user"`）通常是父 agent 下发的任务提示（seq 9 注入），不是真人输入。主会话里的 `agent-message`（`form: relay`，带 `senderSessionId`）是 agent 间中继消息，默认跳过。
+
 ### token 统计（projcache）
 `~/.dsh/storages/session_projcache/sessions/{session_id}.json`：
 - `rows.tokenUsage.val.totals`: `uncachedInputTokens` + `cacheReadTokens` = 总 input tokens；`outputTokens` = 总 output
@@ -80,8 +99,9 @@ for f in glob.glob('dsh_chat_jsonl/**/*.jsonl', recursive=True):
 print('坏行',bad)"
 
 # 2. 会话数对账
-find ~/.dsh/sessions -name 'session.v4.jsonl.zstd' | wc -l   # 应等于导出 JSONL 文件数
-find dsh_chat_jsonl -name '*.jsonl' | wc -l
+find ~/.dsh/sessions -name 'session.v4.jsonl.zstd' | wc -l   # 会话总数
+find dsh_chat_jsonl -name '*.jsonl' | wc -l                 # = 总数 - 空会话数
+# 主/子会话拆分以 _manifest.json 的 totals 为准（main_sessions / subagent_sessions）
 
 # 3. role 唯一性
 grep -oh '"role": "[^"]*"' dsh_chat_jsonl/*/*.jsonl | sort | uniq -c
@@ -97,6 +117,7 @@ grep -rl "password\|api-key\|BEGIN.*PRIVATE" dsh_chat_jsonl/ | head
 | `WARN: cannot decompress` | `zstd` 和 `zcat` 都不在 PATH | 装 zstd（`apt install zstd` / `choco install zstd`） |
 | 会话数对不上 | 部分 zstd 文件损坏或为空 | 检查 `ls -la ~/.dsh/sessions/**/*.zstd`，损坏文件跳过不影响其他 |
 | 全部文件名带 `_unknown` | `createdAt` 字段缺失或 `datetime` 导入失败 | 检查 `python3 -c "from datetime import datetime"` 是否报错 |
+| 同名文件被覆盖 | 子 agent 批量生成，标题和创建秒数相同 | 已自动追加 `_{session_id 前12位}`，正常 |
 | token 统计全 0 | projcache 文件不存在或 session_id 不匹配 | 正常——只有跑过 LLM 的会话才有 token 数据 |
 | 某会话 0 行（empty） | 只有注入消息没有真用户/助手文本 | 正常——纯工具调用会话 |
 

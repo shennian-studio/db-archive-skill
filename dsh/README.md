@@ -6,7 +6,7 @@
 
 | 数据 | 路径 | 说明 |
 |------|------|------|
-| 会话事件流 | `~/.dsh/sessions/{workspace-slug}/**/session.v4.jsonl.zstd` | 每个会话一个 zstd 压缩 JSONL |
+| 会话事件流 | `~/.dsh/sessions/{workspace-slug}/{session-id}/session.v4.jsonl.zstd` | 每个会话一个 zstd 压缩 JSONL |
 | token 统计 | `~/.dsh/storages/session_projcache/sessions/{session_id}.json` | `rows.tokenUsage` 含 input/output/cache tokens |
 | 会话标题 | 事件流 `session/title` + projcache `rows.title` | 优先 provider 生成的标题 |
 | workspace 注册 | `~/.dsh/storages/workspace.json` | workspace ID + 关联 session ID |
@@ -16,27 +16,55 @@
 ## 快速开始
 
 ```bash
-cd dsh && python3 export_dsh.py
+cd dsh && python3 export_dsh.py                 # 全部会话（含子 agent）
+cd dsh && python3 export_dsh.py --subagents exclude   # 只要主会话
+cd dsh && python3 export_dsh.py --subagents only      # 只要子 agent
+cd dsh && python3 export_dsh.py --out-dir /tmp/out    # 指定输出目录
+cd dsh && python3 export_dsh.py --include-agent-messages  # 连 agent->agent 中继消息也导出
 ```
 
-无需第三方依赖。需要 `zstd` CLI（`zstd -d`）在 PATH 中（WSL/MSYS2/w64devkit 自带）。
+无需第三方依赖。需要 zstd 解压能力：优先 `zstd` CLI，其次 `zstdcat` / `unzstd` / `zcat`（WSL/MSYS2/w64devkit 自带）。
 
 ## 输出格式
 
 ```
 dsh_chat_jsonl/
+├── _manifest.json                 # 每个会话的元数据（origin/父会话/子 agent 标签/token）
 └── {workspace-slug}/
     └── {title}_{YYYYmmdd_HHMMSS}.jsonl
 ```
 
 每行：`{"role": "user"|"assistant", "content": "..."}`
 
+- 文件名冲突（子 agent 批量生成时标题和创建秒数相同）会自动追加 `_{session_id 前12位}` 避免覆盖
+- 输出目录在每次运行前整体清空（`shutil.rmtree`），是全新导出而非增量
+
+## 主会话 vs 子 agent
+
+DSH 会把任务委派给子 agent 执行，每个子 agent 是 `sessions/` 下的独立会话流。导出器通过 `session` 事件识别：
+
+| 字段 | 主会话 | 子 agent |
+|------|--------|----------|
+| `origin` | 无 | `"subagent"` |
+| `delegationDepth` | `0` | `>= 1` |
+| `parentSession` | 无 | 父会话 id（如 `session-47d50a44-…`） |
+
+辅助信号（`subagent/descriptor` 事件）：`provider`（`spawn`/`fork`）、`label`（任务标签）、`agentProvider`、`agentModel`、`mode`（`continuable`/`one-shot`）。
+
+- `--subagents include`（默认）：主会话和子 agent 都导出
+- `--subagents exclude`：只导出主会话
+- `--subagents only`：只导出子 agent
+
+`_manifest.json` 的 `sessions[]` 里每条记录带 `is_subagent` / `origin` / `delegation_depth` / `parent_session` / `parent_resolved` / `parent_title` / `subagent{label,mode,provider,agent_provider,agent_model}`。
+
+> 注意：子 agent 会话里的 `user/message`（`source.kind == "user"`）通常是父 agent 下发的任务提示（seq 9 注入），不是真人输入；主会话里的 `user/message`（`source.kind == "agent-message"`，`form: relay`）是 agent 之间的中继消息，默认跳过，`--include-agent-messages` 可保留。
+
 ## 过滤规则
 
 | 事件 | 处理 |
 |------|------|
 | `user/message` + `source.kind == "user"` | ✅ 导出 |
-| `user/message` + `source.kind != "user"`（runtime-context / skill-catalog / time-context / compact-checkpoint / tool-jobs / model-selection / user-approval） | ❌ 跳过 |
+| `user/message` + `source.kind != "user"`（runtime-context / skill-catalog / time-context / compact-checkpoint / tool-jobs / model-selection / user-approval / agent-message 等） | ❌ 跳过 |
 | `assistant/message` | ✅ 导出 |
 | `system/message` / `developer/message` / `compaction/summary` / `tool/call` / `tool/result` / `step/*` / `turn/*` / `agent/inbox/spliced` 等 | ❌ 跳过 |
 
@@ -44,7 +72,8 @@ dsh_chat_jsonl/
 
 - 无数据库，纯文件系统（zstd JSONL 事件流 + projcache JSON）
 - token 统计从 projcache 读取，非会话内嵌（导出时会打印 `[tokens: in=X out=Y]`）
-- 若 `zstd` CLI 不在 PATH，脚本会回退到 `zcat`；两者都没有则报 WARN 并跳过该文件
+- 若 zstd 解压命令都不在 PATH，脚本会报 WARN 并跳过该文件
+- 父会话 id 形如 `automation-…` 的子 agent 无法解析到本地父会话（`parent_resolved: false`，属正常）
 
 ## License
 

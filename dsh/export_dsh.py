@@ -1,30 +1,52 @@
 #!/usr/bin/env python3
 """DSH (DeepSeek Harness) chat export — zstd JSONL sessions -> unified JSONL.
 
-Data source:  ~/.dsh/sessions/**/session.v4.jsonl.zstd
+Data source:  ~/.dsh/sessions/{workspace-slug}/{session-id}/session.v4.jsonl.zstd
 Token stats:  ~/.dsh/storages/session_projcache/sessions/{session_id}.json
 Title:        session/title event in event stream, or projcache rows.title
+
+Sub-agent detection (from the `session` event of each stream):
+  origin == "subagent"  /  delegationDepth >= 1  /  parentSession set
+  -> this session is a spawned sub-agent, not a top-level human conversation.
+Extra context: `subagent/descriptor` event (provider spawn|fork, label, model).
 
 Filter rules (noise out, dialogue in):
   user/message:   only source.kind == "user"  (skip runtime-context, skill-catalog,
                   time-context, compact-checkpoint, tool-jobs, model-selection,
                   user-approval, and any other injected kind)
+  user/message with source.kind == "agent-message": skipped by default
+                  (--include-agent-messages to keep, they are agent->agent relays)
   assistant/message: always include
   system/message, developer/message, compaction/summary, tool/call, tool/result,
   step/start, step/end, turn/start, turn/end, agent/inbox/spliced, etc.: skip
 
 Output:  {out_dir}/dsh_chat_jsonl/{workspace_slug}/{title}_{YYYYmmdd_HHMMSS}.jsonl
          Each line: {"role": "user"|"assistant", "content": "..."}
+         Plus {out_dir}/dsh_chat_jsonl/_manifest.json with per-session metadata
+         (origin, delegationDepth, parentSession, sub-agent label/model, tokens).
 """
-import json, os, re, shutil, subprocess, sys
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
 from datetime import datetime
 
-DASH = os.sep
 HOME = os.path.expanduser("~")
 DSH_HOME = os.environ.get("DSH_HOME", os.path.join(HOME, ".dsh"))
 SESSIONS_DIR = os.path.join(DSH_HOME, "sessions")
 PROJCACHE_DIR = os.path.join(DSH_HOME, "storages", "session_projcache", "sessions")
-OUT_DIR = os.path.join(os.getcwd(), "dsh_chat_jsonl")
+DEFAULT_OUT_DIR = os.path.join(os.getcwd(), "dsh_chat_jsonl")
+
+# decompression commands tried in order (zstd CLI preferred, then aliases)
+ZSTD_CMDS = (
+    ["zstd", "-d", "-c"],
+    ["zstdcat"],
+    ["unzstd", "-c"],
+    ["zcat"],  # last resort: only works if zcat is zstd's, not gzip's
+)
 
 # ---- helpers -----------------------------------------------------------
 
@@ -43,19 +65,17 @@ def fmt_ts(ms):
         return "unknown"
 
 def read_zstd_jsonl(path):
-    # Prefer zstd CLI (available in MSYS2 / w64devkit) over Python module
-    import subprocess
-    proc = subprocess.run(
-        ["zstd", "-d", "-c", path], capture_output=True, text=False
-    )
-    if proc.returncode != 0:
-        proc = subprocess.run(
-            ["zcat", path], capture_output=True, text=False
-        )
-        if proc.returncode != 0:
-            print(f"  WARN: cannot decompress {path}")
-            return
-    for line in proc.stdout.decode("utf-8").splitlines():
+    """Yield parsed JSON lines from a zstd JSONL file."""
+    data = None
+    for cmd in ZSTD_CMDS:
+        proc = subprocess.run(cmd + [path], capture_output=True)
+        if proc.returncode == 0:
+            data = proc.stdout
+            break
+    if data is None:
+        print(f"  WARN: cannot decompress {path}")
+        return
+    for line in data.decode("utf-8").splitlines():
         line = line.strip()
         if not line:
             continue
@@ -80,6 +100,8 @@ def extract_text_from_content(content):
 
 def load_projcache(session_id):
     """Load token usage + title from projcache JSON (optional)."""
+    if not session_id:
+        return None, None, None
     path = os.path.join(PROJCACHE_DIR, f"{session_id}.json")
     if not os.path.isfile(path):
         return None, None, None
@@ -105,6 +127,44 @@ def load_projcache(session_id):
     except Exception:
         return None, None, None
 
+# ---- session identity (sub-agent detection) ----------------------------
+
+def identity_from_session_event(o):
+    """Extract identity fields from a `session` event (top-level fields)."""
+    origin = o.get("origin")
+    depth = o.get("delegationDepth", 0)
+    parent = o.get("parentSession")
+    is_sub = bool(origin == "subagent" or depth or parent)
+    return {
+        "session_id": o.get("id", ""),
+        "origin": origin,
+        "delegation_depth": depth,
+        "parent_session": parent,
+        "is_subagent": is_sub,
+    }
+
+def norm_parent(pid):
+    """Strip the harness id prefix so `session-<uuid>` / `automation-<uuid>`
+    can be matched against bare session ids / directory names."""
+    if not pid:
+        return pid
+    for pre in ("session-", "automation-"):
+        if pid.startswith(pre):
+            return pid[len(pre):]
+    return pid
+
+def subagent_descriptor_from_event(o):
+    d = o.get("data", {})
+    if not isinstance(d, dict):
+        return None
+    return {
+        "label": d.get("label"),
+        "mode": d.get("mode"),
+        "provider": d.get("provider"),
+        "agent_provider": d.get("agentProvider"),
+        "agent_model": d.get("agentModel"),
+    }
+
 # ---- main export -------------------------------------------------------
 
 def find_session_files():
@@ -118,22 +178,26 @@ def find_session_files():
                 found.append(os.path.join(root, fn))
     return found
 
-def export_session(path, out_dir):
-    """Export one session file. Returns (session_id, title, line_count, token_info)."""
-    # walk the event stream
+def export_session(path, out_dir, include_agent_messages):
+    """Export one session file.
+
+    Returns (info, lines) where info is the metadata dict and lines is the
+    list of exported dialogue lines (empty => nothing to write).
+    """
     session_meta = None
     title = None
     lines_out = []
     token_usage = None
     session_stats = None
-    session_id = None
+    sub_desc = None
+    ident = {}
 
     for o in read_zstd_jsonl(path):
         t = o.get("type", "")
 
         if t == "session":
             session_meta = o
-            session_id = o.get("id", "")
+            ident = identity_from_session_event(o)
 
         elif t == "session/title":
             d = o.get("data", {})
@@ -142,11 +206,17 @@ def export_session(path, out_dir):
             if src.get("kind") == "provider" or title is None:
                 title = d.get("title")
 
+        elif t == "subagent/descriptor":
+            sub_desc = subagent_descriptor_from_event(o)
+
         elif t == "user/message":
             data = o.get("data", {})
             src = data.get("source", {})
             kind = src.get("kind", "")
-            if kind != "user":
+            if kind == "agent-message":
+                if not include_agent_messages:
+                    continue  # agent->agent relay, not human input
+            elif kind != "user":
                 continue  # skip injected noise
             text = extract_text_from_content(data.get("content"))
             if not text:
@@ -165,34 +235,82 @@ def export_session(path, out_dir):
             # skip other event types (system, developer, tool, compaction, etc.)
 
     # load projcache for token stats
+    session_id = ident.get("session_id", "")
     if session_id:
         token_usage, pc_title, session_stats = load_projcache(session_id)
-        if pc_title and (not title or len(pc_title) > len(title)):
-            # provider title from projcache may be better
-            pass  # keep the event-stream title (already set)
 
-    if not lines_out:
-        return session_id, title, 0, token_usage
-
-    # write output file
     created_ms = (session_meta or {}).get("createdAt")
-    ts_str = fmt_ts(created_ms)
-    title_safe = safe(title or "untitled")
-    ws_slug = safe(os.path.basename(os.path.dirname(path)))
-    out_sub = os.path.join(out_dir, "dsh_chat_jsonl", ws_slug)
-    os.makedirs(out_sub, exist_ok=True)
-    out_file = os.path.join(out_sub, f"{title_safe}_{ts_str}.jsonl")
-    with open(out_file, "w", encoding="utf-8") as f:
-        f.write("\n".join(lines_out) + "\n")
+    info = {
+        "session_id": session_id,
+        "title": title,
+        "workspace_slug": safe(os.path.basename(os.path.dirname(
+            os.path.dirname(path)))),
+        "session_dir": safe(os.path.basename(os.path.dirname(path))),
+        "created_at_ms": created_ms,
+        "created_at": fmt_ts(created_ms),
+        "origin": ident.get("origin"),
+        "delegation_depth": ident.get("delegation_depth", 0),
+        "parent_session": ident.get("parent_session"),
+        "is_subagent": bool(ident.get("is_subagent")),
+        "subagent": sub_desc,
+        "line_count": len(lines_out),
+        "token_usage": token_usage,
+        "session_stats": session_stats,
+        "source_file": path,
+    }
+    return info, lines_out
 
-    return session_id, title, len(lines_out), token_usage
+def session_out_name(info):
+    """Base output name for one session (unique per session)."""
+    return f"{safe(info['title'] or 'untitled')}_{info['created_at']}"
+
+def write_session(info, lines, out_dir, used_names):
+    """Write dialogue lines to the output tree. Returns the output path.
+
+    Sub-agents are often spawned in batches that share the same title and
+    the same creation second, so `{title}_{ts}` can collide and silently
+    overwrite. Detect collisions and disambiguate with the session id.
+    """
+    out_sub = os.path.join(out_dir, info["workspace_slug"])
+    os.makedirs(out_sub, exist_ok=True)
+    stem = session_out_name(info)
+    name = f"{stem}.jsonl"
+    if name in used_names:
+        sid = safe(info["session_id"] or info["session_dir"], 12)
+        name = f"{stem}_{sid}.jsonl"
+    used_names.add(name)
+    out_file = os.path.join(out_sub, name)
+    with open(out_file, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    info["out_file"] = out_file
+    return out_file
+
+def token_totals(tu):
+    if not tu:
+        return 0, 0
+    totals = tu.get("totals", {}) if isinstance(tu, dict) else {}
+    inp = totals.get("uncachedInputTokens", 0) + totals.get("cacheReadTokens", 0)
+    out = totals.get("outputTokens", 0)
+    return inp, out
 
 def main():
-    import atexit
-    shutil.rmtree(OUT_DIR, ignore_errors=True)
+    ap = argparse.ArgumentParser(description="Export DSH chat sessions to unified JSONL")
+    ap.add_argument("--subagents", choices=["include", "exclude", "only"],
+                    default="include",
+                    help="how to treat sub-agent sessions (default: include)")
+    ap.add_argument("--include-agent-messages", action="store_true",
+                    help="also export source.kind == 'agent-message' user turns "
+                         "(agent->agent relays, not human input)")
+    ap.add_argument("--out-dir", default=DEFAULT_OUT_DIR,
+                    help="output directory (default: ./dsh_chat_jsonl)")
+    args = ap.parse_args()
+
+    out_dir = os.path.abspath(args.out_dir)
+    shutil.rmtree(out_dir, ignore_errors=True)
 
     print(f"DSH_HOME = {DSH_HOME}")
-    print(f"Output   = {OUT_DIR}")
+    print(f"Output   = {out_dir}")
+    print(f"Subagents= {args.subagents}")
     print()
 
     files = find_session_files()
@@ -201,31 +319,89 @@ def main():
         print("No sessions found. Is DSH_HOME correct?")
         sys.exit(1)
 
-    total_lines = 0
-    ok_count = 0
-    empty_count = 0
-    token_report = []
-
+    records = []
+    skipped_sub = 0
+    skipped_main = 0
+    used_names = set()
     for i, path in enumerate(sorted(files), 1):
-        sid, title, n, tu = export_session(path, os.getcwd())
-        label = safe(title or sid or "unknown", 40)
+        info, lines = export_session(path, out_dir, args.include_agent_messages)
+        is_sub = info["is_subagent"]
+
+        if args.subagents == "exclude" and is_sub:
+            skipped_sub += 1
+            continue
+        if args.subagents == "only" and not is_sub:
+            skipped_main += 1
+            continue
+
+        if lines:
+            write_session(info, lines, out_dir, used_names)
+        records.append(info)
+        label = safe(info["title"] or info["session_id"] or "unknown", 40)
+        tag = "sub-agent" if is_sub else "main     "
+        parent = info["parent_session"] or ""
+        parent_short = f" (parent {norm_parent(parent)})" if parent else ""
+        n = info["line_count"]
         if n > 0:
-            ok_count += 1
-            total_lines += n
-            tu_str = ""
-            if tu:
-                totals = tu.get("totals", {})
-                inp = totals.get("uncachedInputTokens", 0) + totals.get("cacheReadTokens", 0)
-                out = totals.get("outputTokens", 0)
-                tu_str = f"  [tokens: in={inp} out={out}]"
-            print(f"  {i:2d}/{len(files)}  {label:40s}  {n:4d} lines{tu_str}")
+            inp, out = token_totals(info["token_usage"])
+            tu_str = f"  [tokens: in={inp} out={out}]" if inp or out else ""
+            print(f"  {i:2d}/{len(files)} [{tag}] {label:40s} {n:4d} lines"
+                  f"{parent_short}{tu_str}")
         else:
-            empty_count += 1
-            print(f"  {i:2d}/{len(files)}  {label:40s}  (empty — no user/assistant text)")
+            print(f"  {i:2d}/{len(files)} [{tag}] {label:40s} (empty — "
+                  f"no user/assistant text){parent_short}")
+
+    # resolve parent titles for the manifest
+    by_id = {}
+    for r in records:
+        sid = r["session_id"]
+        if sid:
+            by_id[sid] = r
+        by_id.setdefault(safe(os.path.basename(os.path.dirname(r["source_file"]))), r)
+    for r in records:
+        p = r.get("parent_session")
+        if not p:
+            r["parent_resolved"] = False
+            continue
+        cand = by_id.get(p) or by_id.get(norm_parent(p))
+        if cand:
+            r["parent_resolved"] = True
+            r["parent_title"] = cand["title"]
+        else:
+            r["parent_resolved"] = False
+
+    main_n = sum(1 for r in records if not r["is_subagent"])
+    sub_n = sum(1 for r in records if r["is_subagent"])
+    with_lines = sum(1 for r in records if r["line_count"] > 0)
+    empty_n = len(records) - with_lines
+    total_lines = sum(r["line_count"] for r in records)
+
+    manifest = {
+        "dsh_home": DSH_HOME,
+        "exported_at": datetime.now().isoformat(timespec="seconds"),
+        "subagents": args.subagents,
+        "totals": {
+            "sessions_found": len(files),
+            "sessions_exported": with_lines,
+            "sessions_empty": empty_n,
+            "main_sessions": main_n,
+            "subagent_sessions": sub_n,
+            "skipped_subagents": skipped_sub,
+            "skipped_main": skipped_main,
+            "dialogue_lines": total_lines,
+        },
+        "sessions": records,
+    }
+    with open(os.path.join(out_dir, "_manifest.json"), "w", encoding="utf-8") as f:
+        json.dump(manifest, f, ensure_ascii=False, indent=1)
 
     print()
-    print(f"Done: {ok_count} sessions exported, {empty_count} empty, {total_lines} total dialogue lines")
-    print(f"Output: {OUT_DIR}")
+    print(f"Done: {with_lines} sessions exported ({main_n} main, "
+          f"{sub_n} sub-agent), {empty_n} empty, "
+          f"{skipped_sub + skipped_main} skipped by filter, "
+          f"{total_lines} dialogue lines")
+    print(f"Manifest: {os.path.join(out_dir, '_manifest.json')}")
+    print(f"Output:   {out_dir}")
 
 if __name__ == "__main__":
     main()
