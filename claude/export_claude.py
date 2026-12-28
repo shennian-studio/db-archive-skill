@@ -110,6 +110,7 @@ def parse_session(path):
     events = []          # dialogue events in file order
     dialogue = {}        # uuid -> dialogue record
     parent = {}          # uuid -> parentUuid, over ALL events
+    logical = {}         # uuid -> logicalParentUuid (compaction)
     all_uuids = set()
     session_id = None
     cwd = None
@@ -130,6 +131,8 @@ def parse_session(path):
             if uuid:
                 all_uuids.add(uuid)
                 parent[uuid] = o.get("parentUuid")
+                if o.get("logicalParentUuid"):
+                    logical[uuid] = o.get("logicalParentUuid")
             if t == "ai-title" and o.get("aiTitle"):
                 title = o.get("aiTitle")     # latest wins
             if t not in ("user", "assistant"):
@@ -138,8 +141,17 @@ def parse_session(path):
             role = msg.get("role")
             if role not in ("user", "assistant"):
                 continue
+            # compaction artifact: the harness-written summary that
+            # replaces pre-compaction history in the live view
+            if o.get("isCompactSummary"):
+                continue
             text = extract_text(msg.get("content"))
             if not text:
+                continue
+            # harness command echoes (/compact, local-command), not
+            # human input
+            if text.startswith("<local-command-caveat>") or \
+               text.startswith("<command-name>"):
                 continue
             if session_id is None:
                 session_id = o.get("sessionId")
@@ -161,6 +173,7 @@ def parse_session(path):
         "events": events,
         "dialogue": dialogue,
         "parent": parent,
+        "logical": logical,
         "all_uuids": all_uuids,
         "session_id": session_id,
         "cwd": cwd,
@@ -190,6 +203,7 @@ def main_branch(data, include_sidechains=False):
     file order after the main chain.
     """
     parent = data["parent"]
+    logical = data["logical"]
     dialogue = data["dialogue"]
     events = data["events"]
     if not events:
@@ -212,6 +226,10 @@ def main_branch(data, include_sidechains=False):
         if rec is not None and (include_sidechains or not rec["sidechain"]):
             chain.append(cur)
         p = parent.get(cur)
+        if not p:
+            # compact_boundary: parentUuid is null but the pre-
+            # compaction tail is reachable via logicalParentUuid
+            p = logical.get(cur)
         if not p or p not in parent:
             break
         cur = p

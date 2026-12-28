@@ -29,6 +29,23 @@
 6. `isSidechain: true` = 子代理（Task 工具）会话。
 7. `system` 事件是流程标记（如 `turn_duration`），无正文。
 
+## 压缩（compaction）处理
+
+真实样本里的压缩长这样：
+
+```
+system / compact_boundary   parentUuid=null  logicalParentUuid=<压缩前尾部>
+user   / isCompactSummary=true               ← 8KB 的摘要，非人输入
+user   / <local-command-caveat>…             ← 命令回显
+user   / <command-name>/compact</command-name>
+```
+
+导出器对齐方式：
+- 回溯到 `compact_boundary` 时，**沿 `logicalParentUuid` 继续进入压缩前历史**
+  （文件是追加写的，压缩前消息仍在）→ 导出的是**完整原始转录**
+- `isCompactSummary` 摘要消息**跳过**（harness 生成，非人输入）
+- `<local-command-caveat>` / `<command-name>` 命令回显**跳过**
+
 ## 分支策略（与 pi 导出器一致）
 
 - **默认只提炼主分支**：取时间最晚的非 sidechain 事件为 live 尖端，

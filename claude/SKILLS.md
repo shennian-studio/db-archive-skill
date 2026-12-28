@@ -56,6 +56,8 @@ CLAUDE_CONFIG_DIR=/path python3 export_claude.py         # 换目录
 - **主分支判定**：时间最晚的非 sidechain 事件为尖端，回溯到根
 - `isSidechain: true` = 子代理（Task 工具）对话，默认跳过
 - 标题：最后一条 `ai-title` 的 `aiTitle` > 第一条 user 文本
+- 压缩：回溯遇到 `compact_boundary`（parentUuid 为 null）时改走
+  `logicalParentUuid`，把压缩前历史接回主链
 
 ## 校验（导出后必跑）
 ```bash
