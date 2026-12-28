@@ -29,7 +29,7 @@
 | [omp](omp/) | JSONL 事件流 + SQLite | 无 | 跨平台 | —（agent.db 按模型聚合） | ✅ 完成 |
 | [pi-coding-agent](pi/) | JSONL 事件流（无 attribution 字段） | 无 | 跨平台 | —（事件流无 token 汇总） | ✅ 完成 |
 | [Codex CLI](codex/) | JSONL rollout 事件流（分页+分支） | 无 | 跨平台 | —（无会话级汇总） | ✅ 完成 |
-| [Claude Code](claude/) | JSONL 事件流（uuid/parentUuid 链） | 无 | 跨平台 | —（无会话级汇总） | ⚠️ 完成（缺真实数据验证） |
+| [Claude Code](claude/) | JSONL 事件流（uuid/parentUuid 链） | 无 | 跨平台 | —（无会话级汇总） | ✅ 完成 |
 
 ## 附加模块（非 agent 聊天导出）
 

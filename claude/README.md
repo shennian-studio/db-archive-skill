@@ -15,14 +15,19 @@
 ## 关键结构
 
 1. 每行一个事件，`type` 为 `user` / `assistant` / `attachment` /
-   `queue-operation` / `last-prompt` / `summary`。
+   `mode` / `permission-mode` / `system` / `ai-title` /
+   `file-history-snapshot` / `file-history-delta` / `last-prompt` /
+   `queue-operation`。
 2. 对话在 `user` / `assistant` 事件的 `message.content` 里；
    content 是**字符串或块数组**（`text` / `tool_use` / `tool_result` /
    `thinking`），只取 `text` 块。
-3. 事件用 `uuid` → `parentUuid` 串成链。
-   **编辑旧消息并重发会分叉**：同一 `parentUuid` 挂两条子链。
-4. `isSidechain: true` = 子代理（Task 工具）会话。
-5. `summary` = 压缩检查点（无正文）。
+3. 事件用 `uuid` → `parentUuid` 串成链。**父节点常常不是对话事件**
+   （attachment / system / mode 等），所以图必须建在全部事件上。
+4. **编辑旧消息并重发会分叉**：同一 `parentUuid` 挂两条子链
+   （真实样本里 48 个分叉点）。
+5. `ai-title` 事件携带标题（`aiTitle`），取最后一条。
+6. `isSidechain: true` = 子代理（Task 工具）会话。
+7. `system` 事件是流程标记（如 `turn_duration`），无正文。
 
 ## 分支策略（与 pi 导出器一致）
 
@@ -49,14 +54,17 @@ claude_chat_jsonl/
 
 每行：`{"role": "user"|"assistant", "content": "..."}`
 
-## 已知限制 / 未验证
+## 已验证（真实数据）
 
-- ⚠️ **本机只有 2 个测试会话（各 1 条 user 消息），没有真实对话样本**
-  ——分叉、sidechain、summary、tool_use/tool_result 块都是按 schema
-  推断 + 合成数据验证的，**未在真实 Claude Code 数据上端到端验证**
-- 标题来源：Claude Code 会话文件**没有标题事件**，回退用第一条 user 文本
-- `summary`/压缩事件按无正文跳过；若 Claude Code 某些版本把摘要写在
-  `summary` 字段而非 `message`，需要补探针
+- 真实会话 530 行事件：166 user / 204 assistant / 48 个分叉点
+- 主链 54 行（24 user + 30 assistant），时间单调递增
+- `--all-branches` 55 行（多 1 条分叉旁支）
+- `ai-title` 标题取到最后一条
+
+## 已知限制
+
+- 真实样本里 `isSidechain` 全为 false（子代理分叉行为只在合成数据上验证过）
+- `summary` 压缩事件未见真实样本，按无正文跳过
 - 同一线程分叉后标题+时间戳可能相同 → 文件名自动加 sessionId 前 8 位
 
 ## License

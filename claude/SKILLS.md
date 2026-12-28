@@ -39,20 +39,23 @@ CLAUDE_CONFIG_DIR=/path python3 export_claude.py         # 换目录
 | type | 说明 | 导出？ |
 |------|------|--------|
 | `user` / `assistant` | 对话（`message.role` + `message.content`） | ✅ 只取 text 块 |
+| `ai-title` | 标题（`aiTitle` 字段） | 提取标题 |
 | `attachment` | harness 附件（agent_listing 等） | ❌ |
-| `queue-operation` | 内部队列 | ❌ |
-| `last-prompt` | 内部标记 | ❌ |
-| `summary` | 压缩检查点 | ❌ |
+| `mode` / `permission-mode` | 模式切换 | ❌ |
+| `system` | 流程标记（turn_duration 等） | ❌ |
+| `file-history-snapshot` / `file-history-delta` | 文件历史 | ❌ |
+| `queue-operation` / `last-prompt` | 内部队列/标记 | ❌ |
 
 ### message.content
 - 字符串，或块数组
 - 块类型：`text`（✅ 导出）/ `tool_use` / `tool_result` / `thinking`（❌ 跳过）
 
 ### 链与分支
-- `uuid` → `parentUuid` 串链
+- `uuid` → `parentUuid` 串链，**父节点可以是非对话事件**（图必须建在全部事件上）
 - **分叉**：同一 `parentUuid` 挂多条子链（编辑旧消息重发产生）
 - **主分支判定**：时间最晚的非 sidechain 事件为尖端，回溯到根
 - `isSidechain: true` = 子代理（Task 工具）对话，默认跳过
+- 标题：最后一条 `ai-title` 的 `aiTitle` > 第一条 user 文本
 
 ## 校验（导出后必跑）
 ```bash
@@ -85,5 +88,5 @@ python3 export_claude.py | grep "Found"
 1. **只读**：不写 `~/.claude/` 下任何文件。
 2. **不删不改**会话 JSONL。
 3. 导出目录 `claude_chat_jsonl/` 不入库（含隐私）。
-4. ⚠️ 本导出器**未在真实 Claude Code 多轮数据上验证**——分叉/sidechain/summary
-   行为基于 schema 推断与合成数据测试。拿到真实数据后先跑校验节再信结果。
+4. 真实样本中 `isSidechain` 全为 false；子代理行为基于合成数据验证。
+   若遇到 sidechain 样本，先跑校验节确认再信结果。

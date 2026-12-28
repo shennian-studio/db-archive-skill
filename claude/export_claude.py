@@ -100,13 +100,21 @@ def find_session_files():
 
 
 def parse_session(path):
-    """Read one session file. Returns dict with events[], graph maps."""
+    """Read one session file.
+
+    The parent graph spans ALL event types: a dialogue event's
+    parentUuid often points at a non-dialogue event (attachment /
+    system / mode / ai-title ...), so the graph must be built over
+    every event, while only dialogue events are exported.
+    """
     events = []          # dialogue events in file order
-    parent = {}          # uuid -> parentUuid
-    by_uuid = {}         # uuid -> event
+    dialogue = {}        # uuid -> dialogue record
+    parent = {}          # uuid -> parentUuid, over ALL events
+    all_uuids = set()
     session_id = None
     cwd = None
     first_ts = None
+    title = None
 
     with open(path, encoding="utf-8", errors="replace") as fh:
         for line in fh:
@@ -118,6 +126,12 @@ def parse_session(path):
             except json.JSONDecodeError:
                 continue
             t = o.get("type", "")
+            uuid = o.get("uuid")
+            if uuid:
+                all_uuids.add(uuid)
+                parent[uuid] = o.get("parentUuid")
+            if t == "ai-title" and o.get("aiTitle"):
+                title = o.get("aiTitle")     # latest wins
             if t not in ("user", "assistant"):
                 continue
             msg = o.get("message") or {}
@@ -126,9 +140,6 @@ def parse_session(path):
                 continue
             text = extract_text(msg.get("content"))
             if not text:
-                continue
-            uuid = o.get("uuid")
-            if not uuid:
                 continue
             if session_id is None:
                 session_id = o.get("sessionId")
@@ -145,15 +156,16 @@ def parse_session(path):
                 "ts": o.get("timestamp"),
             }
             events.append(rec)
-            by_uuid[uuid] = rec
-            parent[uuid] = o.get("parentUuid")
+            dialogue[uuid] = rec
     return {
         "events": events,
+        "dialogue": dialogue,
         "parent": parent,
-        "by_uuid": by_uuid,
+        "all_uuids": all_uuids,
         "session_id": session_id,
         "cwd": cwd,
         "first_ts": first_ts,
+        "title": title,
     }
 
 
@@ -178,7 +190,7 @@ def main_branch(data, include_sidechains=False):
     file order after the main chain.
     """
     parent = data["parent"]
-    by_uuid = data["by_uuid"]
+    dialogue = data["dialogue"]
     events = data["events"]
     if not events:
         return []
@@ -188,7 +200,7 @@ def main_branch(data, include_sidechains=False):
     if not pool:
         return []
 
-    # live tip = latest timestamp among eligible events
+    # live tip = latest timestamp among eligible dialogue events
     tip_rec = max(pool, key=lambda r: _ts_key(r, events.index(r)))
 
     chain = []
@@ -196,13 +208,11 @@ def main_branch(data, include_sidechains=False):
     cur = tip_rec["uuid"]
     while cur and cur not in seen:
         seen.add(cur)
-        rec = by_uuid.get(cur)
-        if rec is None:
-            break
-        if include_sidechains or not rec["sidechain"]:
+        rec = dialogue.get(cur)
+        if rec is not None and (include_sidechains or not rec["sidechain"]):
             chain.append(cur)
         p = parent.get(cur)
-        if not p:
+        if not p or p not in parent:
             break
         cur = p
     chain.reverse()
@@ -232,19 +242,20 @@ def export_session(path, out_dir, all_branches=False,
 
     lines_out = []
     for uuid in chain:
-        rec = data["by_uuid"][uuid]
+        rec = data["dialogue"][uuid]
         lines_out.append(json.dumps(
             {"role": rec["role"], "content": rec["text"]},
             ensure_ascii=False))
     if not lines_out:
         return data["session_id"], None, 0
 
-    # title: first user message text (Claude Code has no title event)
-    title = None
-    for rec in events:
-        if rec["role"] == "user" and not rec["sidechain"]:
-            title = rec["text"]
-            break
+    # title: ai-title event > first user message text
+    title = data["title"]
+    if not title:
+        for rec in events:
+            if rec["role"] == "user" and not rec["sidechain"]:
+                title = rec["text"]
+                break
     title = safe(title) or safe(data["session_id"] or "untitled")
 
     ts_str = fmt_iso(data["first_ts"])
