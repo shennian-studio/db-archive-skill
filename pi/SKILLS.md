@@ -98,5 +98,8 @@ find pi_chat_jsonl -name '*.jsonl' -print0 | tr '\0' '\n' | grep -c $'\n\n' || e
 1. **只读**——会话 JSONL 直接读；绝不写 `~/.pi/`
 2. `role` 只有 `user` / `assistant`；toolResult / system / thinking / toolCall / image 全不进输出
 3. **跳过嵌套子代理会话**（`workspace/parent-session/task.jsonl`）
+4. **多分支**：先建全局 `id->parentId` 图，再按文件顺序前向 replay 出当前活跃链
+   （分叉丢弃旧延续、`context_edit` 在链中替换目标、悬空 parentId 当延续保留），
+   默认只导活跃链；`--all-branches` 导全部（仍剔除已删消息）
 4. 输出目录 `pi_chat_jsonl/` 在 `.gitignore`（不提交隐私数据）
 5. pi ≠ omp：不要用本导出器跑 `~/.omp/` 数据，也不要反过来
