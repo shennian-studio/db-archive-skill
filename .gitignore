@@ -24,7 +24,9 @@ trae_chat_jsonl/
 hermes_chat_jsonl/
 *chat_jsonl/
 *chat_jsonl*.tar.gz
+*chat_jsonl*.targz
 *chat_jsonl*.zip
+*chat_jsonl*.7z
 
 # 编辑器 / 系统
 .idea/

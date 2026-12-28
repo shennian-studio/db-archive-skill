@@ -112,6 +112,26 @@ db-archive-skill/
 - `pycryptodome` — HMAC-SHA512 / PBKDF2 校验（仅 Trae）
 - Python 标准库 — Hermes、QQ Android、Crush、PicoClaw 无第三方依赖
 
+## 打包导出物
+
+每个工具导出的 `{tool}_chat_jsonl/` 目录可以打时间戳归档（`pack_exports.py`，命名约定 `{tool}_chat_jsonl_{YYYYMMDD}.{ext}`，与 `omp/omp_chat_jsonl_20261225.tar.gz` 一致）：
+
+```bash
+# 所有工具（自动发现各子目录下的 *chat_jsonl/）
+python3 pack_exports.py
+
+# 指定工具 / 格式 / 日期
+python3 pack_exports.py --tools dsh opencode
+python3 pack_exports.py --format 7z --date 20260809   # ext: tar.gz(默认) / targz / zip / 7z
+
+# 显式路径（不依赖项目内发现）
+python3 pack_exports.py --paths /path/to/dsh_chat_jsonl
+
+python3 pack_exports.py --dry-run   # 只列出要打的包
+```
+
+归档产物（`*chat_jsonl*.tar.gz/.zip/.7z/.targz`）在 `.gitignore` 里，不入库。
+
 ## 适用场景
 
 | 场景 | 说明 |
