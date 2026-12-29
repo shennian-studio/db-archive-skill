@@ -305,10 +305,19 @@ def main():
                          "(agent->agent relays, not human input)")
     ap.add_argument("--out-dir", default=DEFAULT_OUT_DIR,
                     help="output directory (default: ./dsh_chat_jsonl)")
+    ap.add_argument("--forks", choices=["all", "longest"],
+                    default="all",
+                    help="how to treat forked sessions that share a "
+                         "parent and a title (dsh re-spawns the same "
+                         "sub-agent task, leaving near-duplicate "
+                         "sessions). 'all' keeps every fork (default); "
+                         "'longest' keeps only the fork with the most "
+                         "dialogue lines and drops the side branches")
     args = ap.parse_args()
 
     out_dir = os.path.abspath(args.out_dir)
     shutil.rmtree(out_dir, ignore_errors=True)
+    os.makedirs(out_dir, exist_ok=True)
 
     print(f"DSH_HOME = {DSH_HOME}")
     print(f"Output   = {out_dir}")
@@ -321,24 +330,91 @@ def main():
         print("No sessions found. Is DSH_HOME correct?")
         sys.exit(1)
 
-    records = []
-    skipped_sub = 0
-    skipped_main = 0
-    used_names = set()
+    all_parsed = []
     for i, path in enumerate(sorted(files), 1):
         info, lines = export_session(path, out_dir, args.include_agent_messages)
-        is_sub = info["is_subagent"]
+        all_parsed.append((info, lines))
 
+    # ---- fork detection + selection --------------------------------
+    # A fork group = sessions sharing the same parentSession AND the
+    # same title (dsh re-spawns the same sub-agent task, which leaves
+    # near-duplicate sessions). Main sessions (no parent) are never
+    # grouped together, so different top-level chats with the same
+    # title are NOT treated as forks.
+    groups = {}
+    for info, lines in all_parsed:
+        parent = info.get("parent_session")
+        if not parent:
+            continue
+        groups.setdefault((parent, info.get("title")), []).append((info, lines))
+
+    fork_groups = 0
+    fork_dropped = 0
+    fork_report = []
+    keep_ids = None
+    if args.forks == "longest":
+        # start from everything, then remove the losing forks
+        keep_ids = {info["session_id"] for info, _lines in all_parsed}
+        for key, members in groups.items():
+            if len(members) < 2:
+                continue
+            fork_groups += 1
+            winner = max(
+                members,
+                key=lambda m: (m[0]["line_count"],
+                               -(m[0].get("created_at_ms") or 0)))
+            keep_ids.add(winner[0]["session_id"])
+            dropped = [m for m in members if m[0] is not winner[0]]
+            for d in dropped:
+                keep_ids.discard(d[0]["session_id"])
+            fork_dropped += len(dropped)
+            fork_report.append({
+                "parent_session": key[0],
+                "title": key[1],
+                "kept": winner[0]["session_id"],
+                "kept_lines": winner[0]["line_count"],
+                "dropped": [
+                    {"session_id": d[0]["session_id"],
+                     "line_count": d[0]["line_count"],
+                     "created_at": d[0].get("created_at")}
+                    for d in dropped],
+            })
+        print()
+        print(f"Forks: {fork_groups} group(s), "
+              f"{fork_dropped} side branch(es) dropped (--forks=longest)")
+    else:
+        for key, members in groups.items():
+            if len(members) > 1:
+                fork_groups += 1
+                fork_report.append({
+                    "parent_session": key[0],
+                    "title": key[1],
+                    "members": [
+                        {"session_id": m[0]["session_id"],
+                         "line_count": m[0]["line_count"],
+                         "created_at": m[0].get("created_at")}
+                        for m in members],
+                })
+        if fork_groups:
+            print()
+            print(f"Forks detected: {fork_groups} group(s) "
+                  f"(--forks=all, nothing dropped)")
+
+    # ---- subagent filter + fork selection --------------------------
+    candidates = []
+    skipped_sub = 0
+    skipped_main = 0
+    for info, lines in all_parsed:
+        is_sub = info["is_subagent"]
         if args.subagents == "exclude" and is_sub:
             skipped_sub += 1
             continue
         if args.subagents == "only" and not is_sub:
             skipped_main += 1
             continue
-
-        if lines:
-            write_session(info, lines, out_dir, used_names)
-        records.append(info)
+        if keep_ids is not None and info["session_id"] not in keep_ids:
+            continue
+        candidates.append((info, lines))
         label = safe(info["title"] or info["session_id"] or "unknown", 40)
         tag = "sub-agent" if is_sub else "main     "
         parent = info["parent_session"] or ""
@@ -352,6 +428,13 @@ def main():
         else:
             print(f"  {i:2d}/{len(files)} [{tag}] {label:40s} (empty — "
                   f"no user/assistant text){parent_short}")
+
+    records = []
+    used_names = set()
+    for info, lines in candidates:
+        if lines:
+            write_session(info, lines, out_dir, used_names)
+        records.append(info)
 
     # resolve parent titles for the manifest
     by_id = {}
@@ -382,6 +465,9 @@ def main():
         "dsh_home": DSH_HOME,
         "exported_at": datetime.now().isoformat(timespec="seconds"),
         "subagents": args.subagents,
+        "forks": args.forks,
+        "fork_groups": fork_groups,
+        "fork_report": fork_report,
         "totals": {
             "sessions_found": len(files),
             "sessions_exported": with_lines,
@@ -390,6 +476,7 @@ def main():
             "subagent_sessions": sub_n,
             "skipped_subagents": skipped_sub,
             "skipped_main": skipped_main,
+            "fork_side_branches_dropped": fork_dropped,
             "dialogue_lines": total_lines,
         },
         "sessions": records,
@@ -401,6 +488,7 @@ def main():
     print(f"Done: {with_lines} sessions exported ({main_n} main, "
           f"{sub_n} sub-agent), {empty_n} empty, "
           f"{skipped_sub + skipped_main} skipped by filter, "
+          f"{fork_dropped} fork side branch(es) dropped, "
           f"{total_lines} dialogue lines")
     print(f"Manifest: {os.path.join(out_dir, '_manifest.json')}")
     print(f"Output:   {out_dir}")

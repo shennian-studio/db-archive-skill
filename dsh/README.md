@@ -13,6 +13,20 @@
 
 `DSH_HOME` 可通过环境变量 `DSH_HOME` 覆盖（默认 `~/.dsh`）。
 
+## 分叉处理
+
+dsh 会把同一个子代理任务**重复 spawn**，留下标题相同、
+父会话相同、创建时间相同的多个近重复会话（本机 Windows 盘上
+9 组 / 22 个旁支）。两种模式：
+
+```bash
+python3 export_dsh.py --forks all      # 默认：全量导出，监测并报告分叉
+python3 export_dsh.py --forks longest  # 只留最长的分支，旁支去掉
+```
+
+分叉组 = `parentSession` 相同 **且** 标题相同。`longest` 保留组内
+对话行数最多者（并列取最早创建）。主会话（无 parent）不参与分组。
+
 ## 快速开始
 
 ```bash

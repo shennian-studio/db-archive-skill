@@ -28,6 +28,14 @@ dsh_chat_jsonl/
 - `role` 只允许 `user` / `assistant`
 - `content` 是清洗后的人机对话文本（不含工具调用、思考过程、系统提示、压缩摘要）
 
+## 分叉（fork）处理
+
+- 检测：`parentSession` 相同 + 标题相同 = 同一分叉组
+- `--forks all`（默认）：全量导出，打印 `Forks detected: N group(s)`
+- `--forks longest`：每组只保留对话行数最多者，打印丢弃的旁支数
+- `_manifest.json` 里 `fork_groups` / `fork_report` 记录每组的
+  kept / dropped（或 members）
+
 ## 命令
 ```bash
 cd dsh && python3 export_dsh.py                        # 默认只导主会话（不含子 agent）
